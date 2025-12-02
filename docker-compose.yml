@@ -1,0 +1,110 @@
+# PartnerFlow local stack — RabbitMQ, Redis, orchestrator + 5 agents.
+#
+# Bring up: docker compose up --build
+# Health:   curl http://localhost:8000/healthz   (orchestrator)
+# Trigger:  curl -XPOST localhost:8000/research -H 'content-type: application/json' \
+#               -d '{"topic":"Stripe partnerships in fintech"}'
+
+services:
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"   # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: services/orchestrator/Dockerfile
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment: &shared_env
+      PARTNERFLOW_RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      PARTNERFLOW_REDIS_URL: redis://redis:6379/0
+      PARTNERFLOW_LLM_PROVIDER: vertex
+      PARTNERFLOW_LLM_MODEL: gemini-2.0-flash
+      PARTNERFLOW_GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
+      PARTNERFLOW_GOOGLE_CLOUD_REGION: ${GOOGLE_CLOUD_REGION:-us-central1}
+      GOOGLE_APPLICATION_CREDENTIALS: /secrets/gcp-sa.json
+    ports:
+      - "8000:8000"
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
+
+  researcher:
+    build:
+      context: .
+      dockerfile: services/agent_runtime/Dockerfile
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *shared_env
+      PARTNERFLOW_AGENT_NAME: researcher
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
+
+  analyst:
+    build:
+      context: .
+      dockerfile: services/agent_runtime/Dockerfile
+    depends_on: [rabbitmq, redis]
+    environment:
+      <<: *shared_env
+      PARTNERFLOW_AGENT_NAME: analyst
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
+
+  synthesizer:
+    build:
+      context: .
+      dockerfile: services/agent_runtime/Dockerfile
+    depends_on: [rabbitmq, redis]
+    environment:
+      <<: *shared_env
+      PARTNERFLOW_AGENT_NAME: synthesizer
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
+
+  validator:
+    build:
+      context: .
+      dockerfile: services/agent_runtime/Dockerfile
+    depends_on: [rabbitmq, redis]
+    environment:
+      <<: *shared_env
+      PARTNERFLOW_AGENT_NAME: validator
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
+
+  reporter:
+    build:
+      context: .
+      dockerfile: services/agent_runtime/Dockerfile
+    depends_on: [rabbitmq, redis]
+    environment:
+      <<: *shared_env
+      PARTNERFLOW_AGENT_NAME: reporter
+    volumes:
+      - ${HOST_GCP_SA_PATH:-./secrets/gcp-sa.json}:/secrets/gcp-sa.json:ro
